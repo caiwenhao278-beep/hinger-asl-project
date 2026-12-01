@@ -1,0 +1,11 @@
+# Part 2: Computer Vision, Data Processing, and Machine Learning
+mediapipe
+opencv-python
+scikit-learn
+pandas
+numpy
+matplotlib
+seaborn
+
+# Part 1 (Task 3 optional GUI visualisation)
+pygame

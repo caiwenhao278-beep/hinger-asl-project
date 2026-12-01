@@ -1,0 +1,62 @@
+[
+  {
+    "classifier": "kNN (from scratch)",
+    "default_cv_acc": 0.9594807238394966,
+    "best_cv_acc": 0.9934959349593496,
+    "best_params": {
+      "k": 1,
+      "metric": "euclidean",
+      "weights": "uniform"
+    },
+    "train_acc": 1.0,
+    "test_acc": 0.9870967741935484,
+    "test_macro_sensitivity": 0.9871794871794872,
+    "test_macro_f1": 0.9870898332436794,
+    "test_roc_auc_ovr": 0.9933316124591293
+  },
+  {
+    "classifier": "Decision Tree",
+    "default_cv_acc": 0.9336480461578809,
+    "best_cv_acc": 0.9336480461578809,
+    "best_params": {
+      "criterion": "gini",
+      "max_depth": null,
+      "min_samples_split": 2
+    },
+    "train_acc": 1.0,
+    "test_acc": 0.9483870967741935,
+    "test_macro_sensitivity": 0.9474358974358974,
+    "test_macro_f1": 0.9459864921403383,
+    "test_roc_auc_ovr": 0.9726854241954913
+  },
+  {
+    "classifier": "Random Forest",
+    "default_cv_acc": 0.9838185156045108,
+    "best_cv_acc": 0.9854314188303173,
+    "best_params": {
+      "max_depth": null,
+      "min_samples_split": 2,
+      "n_estimators": 50
+    },
+    "train_acc": 1.0,
+    "test_acc": 0.9741935483870968,
+    "test_macro_sensitivity": 0.9743589743589743,
+    "test_macro_f1": 0.9739030200568662,
+    "test_roc_auc_ovr": 0.999892445362244
+  },
+  {
+    "classifier": "SVM (RBF/Linear)",
+    "default_cv_acc": 0.8168633621820088,
+    "best_cv_acc": 0.9951219512195122,
+    "best_params": {
+      "C": 5.0,
+      "gamma": "scale",
+      "kernel": "linear"
+    },
+    "train_acc": 0.9967585089141004,
+    "test_acc": 0.9741935483870968,
+    "test_macro_sensitivity": 0.9743589743589743,
+    "test_macro_f1": 0.9739030200568662,
+    "test_roc_auc_ovr": 0.9999569781448976
+  }
+]
