@@ -3,7 +3,7 @@
 
 from pathlib import Path
 import pickle
-import time
+import tempfile
 
 from a1_state import State
 from a2_agent import Agent
@@ -62,7 +62,6 @@ def _draw_board_panel(
 
     panel = np.full((panel_h, panel_w, 3), (245, 246, 248), dtype=np.uint8)
 
-    # Header & scores
     cv2.putText(panel, "HINGER GAME (ASL HCI - C06)", (20, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (30, 35, 45), 2)
     cv2.putText(
         panel,
@@ -97,7 +96,6 @@ def _draw_board_panel(
 
             cv2.rectangle(panel, (x1, y1), (x2, y2), bg, -1)
 
-            # Highlight detected ASL cell or AI's last move
             if detected_letter == letter:
                 border_col = (40, 190, 60) if val > 0 else (30, 60, 230)
                 cv2.rectangle(panel, (x1, y1), (x2, y2), border_col, 4)
@@ -139,7 +137,6 @@ def _draw_webcam_panel(
     margin_x = (panel_w - cam_size) // 2
     margin_y = 65
 
-    # Crop central square from raw frame (matching centre_crop_and_resize geometry)
     h, w = frame_bgr.shape[:2]
     side = min(h, w)
     top = (h - side) // 2
@@ -147,7 +144,6 @@ def _draw_webcam_panel(
     square = frame_bgr[top : top + side, left : left + side]
     resized_cam = cv2.resize(square, (cam_size, cam_size), interpolation=cv2.INTER_AREA)
 
-    # Draw hand skeleton onto resized_cam
     if pts_2d:
         px_pts = [(int(x * cam_size), int(y * cam_size)) for x, y in pts_2d]
         for a, b in _HAND_CONNECTIONS:
@@ -193,18 +189,28 @@ def get_move(
     scores: list[int] | None = None,
     last_ai_move: str | None = None,
     status_line: str = "Your turn: show ASL hand sign",
+    input_fn=None,
+    retry_on_failure: bool = True,
 ) -> str | None:
-    """Recognise an ASL hand pose ('A'-'Z') from a stored image file or live webcam UI."""
+    """Recognise an ASL hand pose ('A'-'Z') from a stored image file or live webcam UI.
+
+    In image mode, missing files, unreadable images, or images with no detected hand
+    prompt the user to retry (when retry_on_failure=True) without losing the turn.
+    Entering 'Z' explicitly returns 'Z' (forfeit).
+    """
     import cv2
     import numpy as np
 
+    reader = input_fn if input_fn is not None else input
     owns_extractor = extractor is None
     if owns_extractor:
         extractor = HandLandmarkExtractor(static_image_mode=True, min_detection_confidence=0.5)
 
     try:
         if mode == "prompt":
-            choice = input("Input '1' for webcam, or enter image file path: ").strip()
+            choice = reader("Input '1' for webcam, 'Z' to forfeit, or enter image file path: ").strip()
+            if choice.upper() == "Z":
+                return "Z"
             if choice == "1":
                 mode = "webcam"
             else:
@@ -212,21 +218,55 @@ def get_move(
                 image_path = choice
 
         if mode == "image":
-            if not image_path:
-                image_path = input("Enter ASL test image path: ").strip()
-            img = cv2.imread(image_path)
-            if img is None:
-                print(f"Could not read image: {image_path}")
-                return None
-            letter, conf, _ = _predict_with_confidence(img, model, extractor)
-            print(f"Recognised ASL move from image: {letter} ({conf*100:.1f}%)")
-            return letter
+            current_path = image_path
+            while True:
+                if not current_path:
+                    current_path = reader("Enter ASL test image path (or 'Z' to end game): ").strip()
+                if current_path.upper() == "Z":
+                    return "Z"
+
+                path_obj = Path(current_path)
+                if not path_obj.is_file():
+                    print(f"Image file does not exist: {current_path}. Please retry.")
+                    if not retry_on_failure:
+                        return None
+                    current_path = None
+                    continue
+
+                img = cv2.imread(str(path_obj))
+                if img is None:
+                    print(f"Could not read image file: {current_path}. Please retry.")
+                    if not retry_on_failure:
+                        return None
+                    current_path = None
+                    continue
+
+                letter, conf, _ = _predict_with_confidence(img, model, extractor)
+                if letter is None:
+                    print(f"No hand detected in image: {current_path}. Please retry.")
+                    if not retry_on_failure:
+                        return None
+                    current_path = None
+                    continue
+
+                print(f"Recognised ASL move from image: {letter} ({conf*100:.1f}%)")
+                return letter
 
         if mode == "webcam":
             cap = cv2.VideoCapture(0)
             if not cap.isOpened():
                 print("Webcam could not be opened. Falling back to image file input.")
-                return get_move(model, extractor=extractor, mode="image")
+                return get_move(
+                    model,
+                    extractor=extractor,
+                    mode="image",
+                    state=state,
+                    scores=scores,
+                    last_ai_move=last_ai_move,
+                    status_line=status_line,
+                    input_fn=reader,
+                    retry_on_failure=retry_on_failure,
+                )
 
             win_name = "Hinger ASL Interactive Game (Group C06)"
             chosen_letter = None
@@ -247,6 +287,10 @@ def get_move(
                     combined = np.hstack([left_panel, right_panel])
                     cv2.imshow(win_name, combined)
 
+                    if cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE) < 1:
+                        chosen_letter = "Z"
+                        break
+
                     key = cv2.waitKey(1) & 0xFF
                     if key in (13, 32):  # ENTER or SPACE
                         if letter is not None:
@@ -255,11 +299,18 @@ def get_move(
                     elif key in (ord("i"), ord("I")):
                         cap.release()
                         cv2.destroyAllWindows()
-                        return get_move(model, extractor=extractor, mode="image")
-                    elif key in (ord("z"), ord("Z")):
-                        chosen_letter = "Z"
-                        break
-                    elif key in (27, ord("q"), ord("Q")):
+                        return get_move(
+                            model,
+                            extractor=extractor,
+                            mode="image",
+                            state=state,
+                            scores=scores,
+                            last_ai_move=last_ai_move,
+                            status_line=status_line,
+                            input_fn=reader,
+                            retry_on_failure=retry_on_failure,
+                        )
+                    elif key in (ord("z"), ord("Z"), 27, ord("q"), ord("Q")):
                         chosen_letter = "Z"
                         break
             finally:
@@ -281,36 +332,37 @@ def play_interactive(
     agentB: Agent | None,
     model_path: str = "models/best_classifier.pkl",
     capture_mode: str = "webcam",
+    input_fn=None,
+    show_final_window: bool = True,
 ):
-    """Run interactive Hinger with real-time board + ASL webcam UI for human turns."""
+    """Run interactive Hinger with ASL hand-pose recognition for human turns."""
     import cv2
 
     model = load_trained_model(model_path)
-    tracker = {"scores": [100, 100], "last_ai_move": None, "status": "Your turn: show ASL pose"}
 
     if capture_mode != "webcam" or agentA is not None or agentB is None:
-        # Generic fallback wrapping a3_game.play for any player configuration
         with HandLandmarkExtractor(static_image_mode=True, min_detection_confidence=0.5) as extractor:
             def asl_human_input(curr_state: State, player_name: str) -> str:
+                print(f"\nCurrent board:\n{curr_state}")
+                print(f"Valid moves: {' '.join(curr_state.valid_moves())} (or 'Z' to end game)")
                 letter = get_move(
                     model,
                     extractor=extractor,
                     mode=capture_mode,
                     state=curr_state,
-                    scores=tracker["scores"],
-                    last_ai_move=tracker["last_ai_move"],
                     status_line=f"{player_name}: show ASL move",
+                    input_fn=input_fn,
+                    retry_on_failure=True,
                 )
                 return letter if letter is not None else "INVALID"
 
             return play(state, agentA, agentB, human_input_fn=asl_human_input, verbose=True)
 
-    # Dedicated live UI loop for Human (P1) vs AI (P2) keeping board & webcam synchronized
     ai_name = agentB.name
     scores = [100, 100]
     last_ai_move = None
     status_line = "Game started! Show ASL letter & press ENTER"
-    turn = 0  # 0 = Human, 1 = AI
+    turn = 0
     winner_result = None
 
     with HandLandmarkExtractor(static_image_mode=True, min_detection_confidence=0.5) as extractor:
@@ -324,6 +376,8 @@ def play_interactive(
                     scores=scores,
                     last_ai_move=last_ai_move,
                     status_line=status_line,
+                    input_fn=input_fn,
+                    retry_on_failure=True,
                 )
                 if move == "Z":
                     status_line = f"Human played 'Z'. {ai_name} wins!"
@@ -364,12 +418,115 @@ def play_interactive(
                 status_line = f"DRAW! ({scores[0]} vs {scores[1]})"
 
         print(f"\nFinal Result: {status_line}")
-        final_board = _draw_board_panel(state, scores, None, last_ai_move, status_line)
-        cv2.imshow("Hinger Final Result (Press any key to close)", final_board)
-        cv2.waitKey(4000)
-        cv2.destroyAllWindows()
+        if show_final_window:
+            final_board = _draw_board_panel(state, scores, None, last_ai_move, status_line)
+            cv2.imshow("Hinger Final Result (Press any key to close)", final_board)
+            cv2.waitKey(4000)
+            cv2.destroyAllWindows()
 
     return winner_result
+
+
+def tester():
+    """Validate image-mode get_move retries, valid moves, illegal moves, and 'Z' forfeit."""
+    import cv2
+    import numpy as np
+
+    model = load_trained_model()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        corrupt_img = tmp / "corrupt.jpg"
+        corrupt_img.write_text("not an image", encoding="utf-8")
+
+        blank_img = tmp / "no_hand.jpg"
+        cv2.imwrite(str(blank_img), np.full((256, 256, 3), 240, dtype=np.uint8))
+
+        valid_m = "dataset/M/100564529_M_1.jpg"
+        valid_a = "dataset/A/100564529_A_1.jpg"
+        valid_z = "dataset/Z/100564529_Z_1.jpg"
+
+        # 1. Non-existent path -> corrupt file -> no-hand image -> valid M image (all retries succeed)
+        scripted_retry = iter(["does_not_exist.jpg", str(corrupt_img), str(blank_img), valid_m])
+        move = get_move(
+            model,
+            mode="image",
+            input_fn=lambda _: next(scripted_retry),
+            retry_on_failure=True,
+        )
+        assert move == "M", f"Expected 'M' after retries, got {move}"
+
+        # 2. Inside gameplay: retry bad inputs on turn 1, keep turn & scores, then play hinger 'M'
+        hinger_board = State([
+            [0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0],
+            [0, 1, 1, 1, 0],
+            [0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0],
+        ])
+        turn_inputs = iter(["missing_file.jpg", str(corrupt_img), str(blank_img), valid_m])
+
+        def scripted_or_finish(_prompt):
+            try:
+                return next(turn_inputs)
+            except StopIteration:
+                return (
+                    "dataset/N/100564529_N_1.jpg"
+                    if hinger_board.is_valid_move("N")
+                    else "dataset/L/100564529_L_1.jpg"
+                )
+
+        res_win = play_interactive(
+            hinger_board,
+            None,
+            Agent("C06"),
+            capture_mode="image",
+            input_fn=scripted_or_finish,
+            show_final_window=False,
+        )
+        assert res_win == (198, "Human A"), f"Expected Human A win with 198, got {res_win}"
+
+        # 3. Recognised 'Z' image -> immediate forfeit (opponent wins)
+        res_z_img = play_interactive(
+            State([[1, 0, 0, 0, 0]] + [[0] * 5 for _ in range(4)]),
+            None,
+            Agent("C06"),
+            capture_mode="image",
+            input_fn=lambda _: valid_z,
+            show_final_window=False,
+        )
+        assert res_z_img == (100, "C06"), f"Expected C06 win on ASL 'Z', got {res_z_img}"
+
+        # 4. Explicit 'Z' typed at image prompt -> immediate forfeit (opponent wins)
+        res_z_text = play_interactive(
+            State([[1, 0, 0, 0, 0]] + [[0] * 5 for _ in range(4)]),
+            None,
+            Agent("C06"),
+            capture_mode="image",
+            input_fn=lambda _: "Z",
+            show_final_window=False,
+        )
+        assert res_z_text == (100, "C06"), f"Expected C06 win on typed 'Z', got {res_z_text}"
+
+        # 5. Confirmed illegal move (valid ASL 'A' image on empty cell 'A') -> opponent wins
+        only_m_board = State([
+            [0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0],
+            [0, 0, 1, 0, 0],
+            [0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0],
+        ])
+        res_illegal = play_interactive(
+            only_m_board,
+            None,
+            Agent("C06"),
+            capture_mode="image",
+            input_fn=lambda _: valid_a,
+            show_final_window=False,
+        )
+        assert res_illegal == (100, "C06"), f"Expected C06 win on illegal move 'A', got {res_illegal}"
+
+    print("All a3_advGame.py image-mode tests passed! (Physical webcam hardware not tested here.)")
 
 
 if __name__ == "__main__":
@@ -378,6 +535,6 @@ if __name__ == "__main__":
         [1, 1, 1, 1, 1],
         [1, 1, 1, 1, 1],
         [1, 1, 1, 1, 1],
-        [1, 1, 1, 1, 1]
+        [1, 1, 1, 1, 1],
     ])
     play_interactive(s1, None, Agent("C06"))

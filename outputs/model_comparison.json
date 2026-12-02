@@ -1,62 +1,90 @@
 [
   {
     "classifier": "kNN (from scratch)",
-    "default_cv_acc": 0.9594807238394966,
-    "best_cv_acc": 0.9934959349593496,
+    "default_params": {
+      "k": 5,
+      "metric": "euclidean",
+      "weights": "uniform"
+    },
+    "default_cv_acc": 0.9567096774193548,
+    "default_cv_f1": 0.9559257409257409,
+    "best_cv_acc": 0.9903612903225806,
+    "best_cv_f1": 0.9902181152181153,
     "best_params": {
       "k": 1,
       "metric": "euclidean",
       "weights": "uniform"
     },
     "train_acc": 1.0,
-    "test_acc": 0.9870967741935484,
-    "test_macro_sensitivity": 0.9871794871794872,
-    "test_macro_f1": 0.9870898332436794,
-    "test_roc_auc_ovr": 0.9933316124591293
+    "test_acc": 0.9935897435897436,
+    "test_macro_sensitivity": 0.9935897435897435,
+    "test_macro_f1": 0.9935449166218397,
+    "test_roc_auc_ovr": 0.9966666666666667
   },
   {
     "classifier": "Decision Tree",
-    "default_cv_acc": 0.9336480461578809,
-    "best_cv_acc": 0.9336480461578809,
-    "best_params": {
+    "default_params": {
       "criterion": "gini",
       "max_depth": null,
       "min_samples_split": 2
     },
+    "default_cv_acc": 0.9358967741935483,
+    "default_cv_f1": 0.9341250629712168,
+    "best_cv_acc": 0.9390967741935483,
+    "best_cv_f1": 0.93723306607922,
+    "best_params": {
+      "criterion": "gini",
+      "max_depth": 12,
+      "min_samples_split": 10
+    },
     "train_acc": 1.0,
-    "test_acc": 0.9483870967741935,
-    "test_macro_sensitivity": 0.9474358974358974,
-    "test_macro_f1": 0.9459864921403383,
-    "test_roc_auc_ovr": 0.9726854241954913
+    "test_acc": 0.9487179487179487,
+    "test_macro_sensitivity": 0.9487179487179488,
+    "test_macro_f1": 0.946585465816235,
+    "test_roc_auc_ovr": 0.9733333333333333
   },
   {
     "classifier": "Random Forest",
-    "default_cv_acc": 0.9838185156045108,
-    "best_cv_acc": 0.9854314188303173,
+    "default_params": {
+      "n_estimators": 100,
+      "max_depth": null,
+      "min_samples_split": 2
+    },
+    "default_cv_acc": 0.9759354838709677,
+    "default_cv_f1": 0.9754279054279055,
+    "best_cv_acc": 0.9823483870967742,
+    "best_cv_f1": 0.9822111222111222,
     "best_params": {
       "max_depth": null,
       "min_samples_split": 2,
-      "n_estimators": 50
+      "n_estimators": 200
     },
     "train_acc": 1.0,
-    "test_acc": 0.9741935483870968,
-    "test_macro_sensitivity": 0.9743589743589743,
-    "test_macro_f1": 0.9739030200568662,
-    "test_roc_auc_ovr": 0.999892445362244
+    "test_acc": 0.9871794871794872,
+    "test_macro_sensitivity": 0.9871794871794872,
+    "test_macro_f1": 0.9871794871794872,
+    "test_roc_auc_ovr": 0.9997863247863248
   },
   {
     "classifier": "SVM (RBF/Linear)",
-    "default_cv_acc": 0.8168633621820088,
-    "best_cv_acc": 0.9951219512195122,
+    "default_params": {
+      "C": 1.0,
+      "kernel": "rbf",
+      "gamma": "scale"
+    },
+    "default_cv_acc": 0.8076903225806451,
+    "default_cv_f1": 0.7839432530543251,
+    "best_cv_acc": 0.9919612903225806,
+    "best_cv_f1": 0.9917721167721169,
     "best_params": {
-      "C": 5.0,
+      "C": 10.0,
       "gamma": "scale",
       "kernel": "linear"
     },
-    "train_acc": 0.9967585089141004,
-    "test_acc": 0.9741935483870968,
-    "test_macro_sensitivity": 0.9743589743589743,
-    "test_macro_f1": 0.9739030200568662,
-    "test_roc_auc_ovr": 0.9999569781448976
+    "train_acc": 1.0,
+    "test_acc": 0.9871794871794872,
+    "test_macro_sensitivity": 0.9871794871794872,
+    "test_macro_f1": 0.9870898332436794,
+    "test_roc_auc_ovr": 0.9997863247863248
   }
 ]

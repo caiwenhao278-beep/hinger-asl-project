@@ -24,6 +24,8 @@ ENGINEERED_FEATURE_NAMES = (
     ]
 )
 
+DISTANCE_FEATURE_COLS = ENGINEERED_FEATURE_NAMES[63:]
+
 
 def _euclid3d(p1, p2) -> float:
     """3D Euclidean distance between two (x, y, z) points."""
@@ -33,8 +35,8 @@ def _euclid3d(p1, p2) -> float:
 def extract_engineered_features(raw_63: list[float]) -> list[float]:
     """Transform raw 63 MediaPipe coords into position/scale-invariant 78-dim features.
 
-    This exact function is shared between offline preprocessing (Task 6) and
-    real-time inference (Task 8) to guarantee zero train/serving skew.
+    This exact row-independent function is shared between offline preprocessing
+    (Task 6) and real-time inference (Task 8) to guarantee zero train/serving skew.
     """
     if len(raw_63) != 63:
         raise ValueError(f"Expected 63 raw coordinates, got {len(raw_63)}.")
@@ -65,18 +67,70 @@ def extract_engineered_features(raw_63: list[float]) -> list[float]:
     return features
 
 
+def _infer_student_ids(df, dataset_dir: str = "dataset") -> list[str]:
+    """Match rows in cw_data.csv to student IDs from sorted dataset/<LETTER>/*.jpg."""
+    ds_root = Path(dataset_dir)
+    if not ds_root.exists():
+        return ["unknown"] * len(df)
+
+    records = []
+    for letter_dir in sorted(ds_root.iterdir()):
+        if not letter_dir.is_dir():
+            continue
+        label = letter_dir.name.strip().upper()
+        if len(label) != 1 or not ("A" <= label <= "Z"):
+            continue
+        for img_file in sorted(letter_dir.iterdir()):
+            if img_file.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                student_id = img_file.name.split("_")[0]
+                records.append((student_id, label))
+
+    if len(records) == len(df) and list(df["target"]) == [lbl for _, lbl in records]:
+        return [sid for sid, _ in records]
+    return ["unknown"] * len(df)
+
+
+def filter_training_outliers(X_train_df, y_train_s, z_thresh: float = 4.0):
+    """Filter extreme per-class geometric outliers strictly within a training split.
+
+    Never call this on test or validation samples: per-class mean and std are
+    estimated exclusively from (X_train_df, y_train_s) and only training rows are pruned.
+    """
+    import numpy as np
+    import pandas as pd
+
+    X_df = X_train_df.copy()
+    y_s = pd.Series(y_train_s, index=X_df.index)
+    keep_mask = pd.Series(True, index=X_df.index)
+
+    for _, grp_idx in y_s.groupby(y_s).groups.items():
+        if len(grp_idx) < 5:
+            continue
+        vals = X_df.loc[grp_idx, DISTANCE_FEATURE_COLS].to_numpy(dtype=float)
+        mean = vals.mean(axis=0)
+        std = np.where(vals.std(axis=0) > 1e-6, vals.std(axis=0), 1.0)
+        max_z = np.abs((vals - mean) / std).max(axis=1)
+        outlier_idx = grp_idx[max_z > z_thresh]
+        keep_mask.loc[outlier_idx] = False
+
+    n_removed = int((~keep_mask).sum())
+    return X_df.loc[keep_mask].copy(), y_s.loc[keep_mask].copy(), n_removed
+
+
 def run_preprocessing_pipeline(
     input_csv: str = "data/cw_data.csv",
     output_csv: str = "data/cw_data_processed.csv",
     output_dir: str = "outputs",
     meta_path: str = "models/preprocessing_meta.json",
+    dataset_dir: str = "dataset",
 ):
-    """Run EDA, cleaning, normalisation, feature engineering, and save visualisations."""
+    """Run row-local cleaning & feature engineering, then train-only EDA/outlier checks."""
     import matplotlib.pyplot as plt
     import numpy as np
     import pandas as pd
     from sklearn.decomposition import PCA
     from sklearn.ensemble import RandomForestClassifier
+    from sklearn.model_selection import train_test_split
 
     out_plots = Path(output_dir)
     out_plots.mkdir(parents=True, exist_ok=True)
@@ -84,10 +138,11 @@ def run_preprocessing_pipeline(
     Path(meta_path).parent.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(input_csv)
+    df["student_id"] = _infer_student_ids(df, dataset_dir=dataset_dir)
     print(f"Loaded {len(df)} rows, {df.shape[1]} columns from {input_csv}.")
 
-    # --- 1. Exploratory Data Analysis ---
-    zero_mask = (df[RAW_LANDMARK_COLS].abs().sum(axis=1) == 0.0)
+    # --- 1. Exploratory Data Analysis (Raw) ---
+    zero_mask = df[RAW_LANDMARK_COLS].abs().sum(axis=1) == 0.0
     raw_counts = df["target"].value_counts().sort_index()
     print(f"Zero-vector noise rows (failed detections): {int(zero_mask.sum())}")
     print(
@@ -95,40 +150,21 @@ def run_preprocessing_pipeline(
         f"max={df[RAW_LANDMARK_COLS].max().max():.4f}"
     )
 
-    # --- 2. Data Cleaning ---
-    # Remove failed MediaPipe detections (all-zero rows) and missing values
+    # --- 2. Row-Independent Cleaning & Feature Extraction (Zero Cross-Sample Leakage) ---
     df_clean = df.loc[~zero_mask].dropna(subset=RAW_LANDMARK_COLS + ["target"]).copy()
     before_dedup = len(df_clean)
     df_clean = df_clean.drop_duplicates(subset=RAW_LANDMARK_COLS).copy()
-    print(f"Removed {before_dedup - len(df_clean)} duplicate rows.")
+    print(f"Removed {before_dedup - len(df_clean)} exact duplicate rows.")
 
-    # Apply position + scale normalisation and engineered features
     engineered_rows = [
         extract_engineered_features(row)
         for row in df_clean[RAW_LANDMARK_COLS].to_numpy(dtype=float).tolist()
     ]
     feat_df = pd.DataFrame(engineered_rows, columns=ENGINEERED_FEATURE_NAMES, index=df_clean.index)
     feat_df["target"] = df_clean["target"].values
+    feat_df["student_id"] = df_clean["student_id"].values
 
-    # Remove per-class extreme geometric outliers (z-score > 4.0 across engineered distances)
-    dist_cols = ENGINEERED_FEATURE_NAMES[63:]
-    for _, grp in feat_df.groupby("target"):
-        if len(grp) < 5:
-            continue
-        vals = grp[dist_cols].to_numpy()
-        mean = vals.mean(axis=0)
-        std = np.where(vals.std(axis=0) > 1e-6, vals.std(axis=0), 1.0)
-        max_z = np.abs((vals - mean) / std).max(axis=1)
-        outlier_idx = grp.index[max_z > 4.0]
-        feat_df.loc[outlier_idx, "_outlier"] = True
-    if "_outlier" in feat_df.columns:
-        n_outliers = int(feat_df["_outlier"].fillna(False).sum())
-        feat_df = feat_df[feat_df["_outlier"].isna()].drop(columns=["_outlier"]).copy()
-    else:
-        n_outliers = 0
-    print(f"Removed {n_outliers} per-class geometric outliers. Final clean samples: {len(feat_df)}")
-
-    # Save processed dataset & metadata
+    # Save row-level transformed dataset (before any train/test split or outlier filtering)
     feat_df.to_csv(output_csv, index=False)
     classes = sorted(feat_df["target"].unique().tolist())
     meta = {
@@ -139,59 +175,81 @@ def run_preprocessing_pipeline(
     with open(meta_path, "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=2)
 
-    # --- 3. Visualisations for Report / Inspection ---
-    clean_counts = feat_df["target"].value_counts().sort_index()
+    # --- 3. Train-Only Outlier Inspection, PCA, and Feature Importance ---
+    X_all = feat_df[ENGINEERED_FEATURE_NAMES]
+    y_all = feat_df["target"]
+    X_train_raw, X_test_raw, y_train_raw, y_test_raw = train_test_split(
+        X_all, y_all, test_size=0.2, stratify=y_all, random_state=42
+    )
+    X_train_clean, y_train_clean, n_train_outliers = filter_training_outliers(
+        X_train_raw, y_train_raw, z_thresh=4.0
+    )
+    print(
+        f"Train/Test split (80/20 stratified): train_raw={len(X_train_raw)}, "
+        f"train_outliers_removed={n_train_outliers}, train_clean={len(X_train_clean)}, "
+        f"test_untouched={len(X_test_raw)}"
+    )
+
+    # Class distribution plot: Raw vs Cleaned Train vs Untouched Test
+    train_counts = y_train_clean.value_counts().sort_index()
+    test_counts = y_test_raw.value_counts().sort_index()
     fig, ax = plt.subplots(figsize=(12, 4))
     x_idx = np.arange(len(raw_counts))
-    ax.bar(x_idx - 0.2, raw_counts.values, width=0.4, label="Raw", alpha=0.8)
+    ax.bar(x_idx - 0.25, raw_counts.values, width=0.25, label="Raw Total", alpha=0.85)
     ax.bar(
-        x_idx + 0.2,
-        [clean_counts.get(lbl, 0) for lbl in raw_counts.index],
-        width=0.4,
-        label="Cleaned",
-        alpha=0.8,
+        x_idx,
+        [train_counts.get(lbl, 0) for lbl in raw_counts.index],
+        width=0.25,
+        label="Train (Outlier-Filtered)",
+        alpha=0.85,
+    )
+    ax.bar(
+        x_idx + 0.25,
+        [test_counts.get(lbl, 0) for lbl in raw_counts.index],
+        width=0.25,
+        label="Test (Untouched)",
+        alpha=0.85,
     )
     ax.set_xticks(x_idx)
     ax.set_xticklabels(raw_counts.index)
     ax.set_xlabel("ASL Letter")
     ax.set_ylabel("Sample Count")
-    ax.set_title("Class Distribution: Raw vs Cleaned Dataset")
+    ax.set_title("Class Distribution: Raw Total vs Train (Cleaned) vs Untouched Test")
     ax.legend()
     plt.tight_layout()
     plt.savefig(out_plots / "class_distribution.png", dpi=150)
     plt.close(fig)
 
-    # PCA 2D projection
-    X_vals = feat_df[ENGINEERED_FEATURE_NAMES].to_numpy()
-    y_vals = feat_df["target"].to_numpy()
+    # PCA fitted strictly on cleaned training set
     pca = PCA(n_components=2, random_state=42)
-    X_2d = pca.fit_transform(X_vals)
+    X_train_2d = pca.fit_transform(X_train_clean.to_numpy(dtype=float))
+    y_train_np = y_train_clean.to_numpy()
     fig, ax = plt.subplots(figsize=(9, 7))
     for cls in classes:
-        mask = y_vals == cls
-        ax.scatter(X_2d[mask, 0], X_2d[mask, 1], label=cls, s=18, alpha=0.75)
+        mask = y_train_np == cls
+        ax.scatter(X_train_2d[mask, 0], X_train_2d[mask, 1], label=cls, s=18, alpha=0.75)
     ax.set_xlabel(f"PC1 ({pca.explained_variance_ratio_[0]*100:.1f}% var)")
     ax.set_ylabel(f"PC2 ({pca.explained_variance_ratio_[1]*100:.1f}% var)")
-    ax.set_title("2D PCA of Normalised & Engineered ASL Hand Features")
+    ax.set_title("2D PCA of Normalised & Engineered ASL Features (Training Set Only)")
     ax.legend(ncol=4, fontsize=7, loc="best")
     plt.tight_layout()
     plt.savefig(out_plots / "pca_landmarks.png", dpi=150)
     plt.close(fig)
 
-    # Feature importance ranking
+    # Feature importance fitted strictly on cleaned training set
     rf = RandomForestClassifier(n_estimators=100, random_state=42)
-    rf.fit(X_vals, y_vals)
+    rf.fit(X_train_clean.to_numpy(dtype=float), y_train_np)
     importances = rf.feature_importances_
     top_idx = np.argsort(importances)[-15:]
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.barh([ENGINEERED_FEATURE_NAMES[i] for i in top_idx], importances[top_idx])
     ax.set_xlabel("Random Forest Feature Importance")
-    ax.set_title("Top 15 Most Informative Hand Landmark Features")
+    ax.set_title("Top 15 Most Informative Hand Landmark Features (Training Set Only)")
     plt.tight_layout()
     plt.savefig(out_plots / "feature_importance.png", dpi=150)
     plt.close(fig)
 
-    print(f"Saved processed data to {output_csv} and EDA/FE plots to {out_plots}/.")
+    print(f"Saved leak-free transformed data to {output_csv} and train-only EDA plots to {out_plots}/.")
     return feat_df
 
 

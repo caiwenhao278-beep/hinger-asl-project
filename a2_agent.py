@@ -119,10 +119,16 @@ class Agent:
                 best_val = val
         return best_val
 
-    def _choose_minimax(self, state: State, valid_moves):
+    def _choose_minimax(self, state: State, valid_moves, depth: int | None = None):
         """Select best move using depth-limited Minimax."""
+        move, _ = self._evaluate_minimax_root(state, valid_moves, depth=depth)
+        return move
+
+    def _evaluate_minimax_root(self, state: State, valid_moves, depth: int | None = None):
+        """Return (best_move, best_value) from Minimax root search."""
         n_moves = len(valid_moves)
-        depth = n_moves if n_moves <= 6 else (3 if n_moves <= 12 else 2)
+        if depth is None:
+            depth = n_moves if n_moves <= 6 else (3 if n_moves <= 12 else 2)
 
         best_move = valid_moves[0]
         best_val = -math.inf
@@ -134,7 +140,7 @@ class Agent:
             if val > best_val:
                 best_val = val
                 best_move = move
-        return best_move
+        return best_move, best_val
 
     def _alphabeta(self, state: State, depth: int, alpha: float, beta: float, maximizing: bool) -> float:
         """Depth-limited Alpha-Beta pruning search with move ordering."""
@@ -149,7 +155,11 @@ class Agent:
             for immediate, move in ordered:
                 next_state = state.clone()
                 next_state.move(move)
-                candidate = immediate + self._alphabeta(next_state, depth - 1, alpha, beta, False)
+                # Shift alpha/beta by signed immediate score added after recursion
+                child_val = self._alphabeta(
+                    next_state, depth - 1, alpha - immediate, beta - immediate, False
+                )
+                candidate = immediate + child_val
                 if candidate > value:
                     value = candidate
                 if value > alpha:
@@ -160,9 +170,14 @@ class Agent:
 
         value = math.inf
         for immediate, move in ordered:
+            signed_delta = -immediate
             next_state = state.clone()
             next_state.move(move)
-            candidate = -immediate + self._alphabeta(next_state, depth - 1, alpha, beta, True)
+            # Shift alpha/beta by signed_delta (-immediate -> alpha + immediate, beta + immediate)
+            child_val = self._alphabeta(
+                next_state, depth - 1, alpha - signed_delta, beta - signed_delta, True
+            )
+            candidate = signed_delta + child_val
             if candidate < value:
                 value = candidate
             if value < beta:
@@ -171,10 +186,16 @@ class Agent:
                 break
         return value
 
-    def _choose_alphabeta(self, state: State, valid_moves):
+    def _choose_alphabeta(self, state: State, valid_moves, depth: int | None = None):
         """Select best move using Alpha-Beta pruning."""
+        move, _ = self._evaluate_alphabeta_root(state, valid_moves, depth=depth)
+        return move
+
+    def _evaluate_alphabeta_root(self, state: State, valid_moves, depth: int | None = None):
+        """Return (best_move, best_value) from Alpha-Beta root search."""
         n_moves = len(valid_moves)
-        depth = n_moves if n_moves <= 8 else (4 if n_moves <= 14 else 3)
+        if depth is None:
+            depth = n_moves if n_moves <= 8 else (4 if n_moves <= 14 else 3)
 
         ordered = self._ordered_moves(state, valid_moves)
         best_move = ordered[0][1]
@@ -185,13 +206,17 @@ class Agent:
         for immediate, move in ordered:
             next_state = state.clone()
             next_state.move(move)
-            val = immediate + self._alphabeta(next_state, depth - 1, alpha, beta, False)
+            # Shift alpha/beta by signed immediate score added after recursion
+            child_val = self._alphabeta(
+                next_state, depth - 1, alpha - immediate, beta - immediate, False
+            )
+            val = immediate + child_val
             if val > best_val:
                 best_val = val
                 best_move = move
             if val > alpha:
                 alpha = val
-        return best_move
+        return best_move, best_val
 
     def _choose_mcts(self, state: State, simulations: int = 200, exploration: float = 1.414):
         """Select move via UCB1 Monte Carlo Tree Search with epsilon-greedy rollouts."""
@@ -312,6 +337,26 @@ def tester():
     # Verify default mode works without specifying mode
     default_move = agent.next_move(puzzle)
     assert default_move == "M"
+
+    # Scenario 4: Regression test (G, H, I, L, Q, R, S active) at equal depth=4
+    reg_grid = [[0] * 5 for _ in range(5)]
+    for ch in "GHILQRS":
+        r, c = State.letter_to_pos(ch)
+        reg_grid[r][c] = 1
+    reg_state = State(reg_grid)
+    reg_moves = reg_state.valid_moves()
+    mm_move, mm_val = agent._evaluate_minimax_root(reg_state, reg_moves, depth=4)
+    ab_move, ab_val = agent._evaluate_alphabeta_root(reg_state, reg_moves, depth=4)
+    assert mm_val == ab_val == 96.0, f"Depth-4 mismatch: minimax={mm_val}, alphabeta={ab_val}"
+    assert mm_move in ("H", "L", "R") and ab_move in ("H", "L", "R")
+
+    # Equal-depth consistency check on s2 (depth=4)
+    s2_moves = s2.valid_moves()
+    _, s2_mm_val = agent._evaluate_minimax_root(s2, s2_moves, depth=4)
+    _, s2_ab_val = agent._evaluate_alphabeta_root(s2, s2_moves, depth=4)
+    assert s2_mm_val == s2_ab_val, f"s2 depth-4 mismatch: minimax={s2_mm_val}, alphabeta={s2_ab_val}"
+    print(f"Regression test (depth=4): Minimax={mm_val} ({mm_move}), AlphaBeta={ab_val} ({ab_move})")
+
     print("All a2_agent.py tests passed!")
 
 

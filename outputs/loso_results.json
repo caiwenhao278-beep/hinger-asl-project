@@ -1,0 +1,42 @@
+[
+  {
+    "classifier": "kNN (from scratch)",
+    "mean_loso_acc": 0.7628205128205128,
+    "mean_loso_macro_f1": 0.7288448729162315,
+    "per_student_acc": {
+      "100564529": 0.7692,
+      "100564578": 0.7923,
+      "100564772": 0.7269
+    }
+  },
+  {
+    "classifier": "Decision Tree",
+    "mean_loso_acc": 0.6564102564102564,
+    "mean_loso_macro_f1": 0.6033857226183462,
+    "per_student_acc": {
+      "100564529": 0.5731,
+      "100564578": 0.6808,
+      "100564772": 0.7154
+    }
+  },
+  {
+    "classifier": "Random Forest",
+    "mean_loso_acc": 0.764102564102564,
+    "mean_loso_macro_f1": 0.7299785409539803,
+    "per_student_acc": {
+      "100564529": 0.7538,
+      "100564578": 0.8231,
+      "100564772": 0.7154
+    }
+  },
+  {
+    "classifier": "SVM (RBF/Linear)",
+    "mean_loso_acc": 0.8038461538461538,
+    "mean_loso_macro_f1": 0.7703789853894215,
+    "per_student_acc": {
+      "100564529": 0.8269,
+      "100564578": 0.8231,
+      "100564772": 0.7615
+    }
+  }
+]
